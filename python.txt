@@ -1,0 +1,157 @@
+import streamlit as st
+import google.generativeai as genai
+import os
+import io
+import re
+from docx import Document
+from docx.shared import Pt, Inches
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+# --- 1. CẤU HÌNH TRANG ---
+st.set_page_config(page_title="Trợ lý Ra Đề Thi Tiểu Học (TT27)", page_icon="✍️", layout="wide")
+
+# --- 2. CẤU HÌNH API KEY ---
+# Bạn có thể nhập key trực tiếp vào code hoặc qua giao diện bên dưới
+# os.environ["GOOGLE_API_KEY"] = "YOUR_API_KEY_HERE"
+
+with st.sidebar:
+    st.header("⚙️ Cấu hình hệ thống")
+    api_key = st.text_input("Nhập Google API Key:", type="password")
+    if api_key:
+        genai.configure(api_key=api_key)
+    
+    st.info("ℹ️ Hệ thống áp dụng Thông tư 27/2020/TT-BGDĐT về đánh giá học sinh tiểu học.")
+
+# --- 3. HÀM XỬ LÝ WORD ---
+def clean_markdown(text):
+    """Loại bỏ các ký tự Markdown thừa để văn bản Word sạch sẽ"""
+    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text)  # Bỏ in đậm markdown
+    text = re.sub(r'#{1,6}\s?', '', text)         # Bỏ heading
+    return text
+
+def create_doc_exam(content, mon_hoc, lop, loai_de):
+    """Tạo file Word định dạng chuẩn A4"""
+    doc = Document()
+    
+    # Cấu hình font chữ mặc định
+    style = doc.styles['Normal']
+    font = style.font
+    font.name = 'Times New Roman'
+    font.size = Pt(13)
+
+    # Tiêu đề trường/lớp (Header giả lập)
+    header = doc.add_paragraph()
+    header.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = header.add_run(f"TRƯỜNG TIỂU HỌC ...........................\nĐỀ KIỂM TRA {loai_de.upper()}\nMÔN: {mon_hoc.upper()} - LỚP {lop}")
+    run.bold = True
+    run.font.size = Pt(14)
+    run.font.name = 'Times New Roman'
+    
+    doc.add_paragraph(f"Thời gian làm bài: 40 phút\n(Không kể thời gian giao đề)").alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph("-" * 30).alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    # Xử lý nội dung từ Gemini
+    lines = content.split('\n')
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        p = doc.add_paragraph()
+        
+        # Xử lý in đậm các tiêu đề lớn (dựa trên dấu hiệu Markdown của Gemini)
+        if line.startswith('**') or line.startswith('##') or "Phần" in line or "Câu" in line:
+            clean_line = clean_markdown(line)
+            run = p.add_run(clean_line)
+            run.bold = True
+            run.font.name = 'Times New Roman'
+            run.font.size = Pt(13)
+        else:
+            clean_line = clean_markdown(line)
+            run = p.add_run(clean_line)
+            run.font.name = 'Times New Roman'
+            run.font.size = Pt(13)
+
+    return doc
+
+# --- 4. GIAO DIỆN CHÍNH ---
+st.title("✍️ HỆ THỐNG RA ĐỀ KIỂM TRA TIỂU HỌC")
+st.markdown("Áp dụng **Thông tư 27/2020/TT-BGDĐT** và Chương trình GDPT 2018")
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    khoi_lop = st.selectbox("Chọn Khối lớp:", ["Lớp 1", "Lớp 2", "Lớp 3", "Lớp 4", "Lớp 5"])
+
+with col2:
+    mon_hoc = st.selectbox("Chọn Môn học:", [
+        "Toán", "Tiếng Việt", "Tiếng Anh", 
+        "Tự nhiên và Xã hội", "Khoa học", "Lịch sử và Địa lý", 
+        "Tin học", "Công nghệ", "Đạo đức"
+    ])
+
+with col3:
+    loai_de = st.selectbox("Loại đề kiểm tra:", [
+        "Giữa Học kì 1", "Cuối Học kì 1", 
+        "Giữa Học kì 2", "Cuối Học kì 2", 
+        "Khảo sát chất lượng đầu năm"
+    ])
+
+yeu_cau_khac = st.text_area("Yêu cầu cụ thể (Ví dụ: Giới hạn nội dung kiến thức tuần 1-9, tỉ lệ trắc nghiệm 60%):")
+
+# --- 5. NÚT XỬ LÝ ---
+if st.button("🚀 TẠO ĐỀ KIỂM TRA", type="primary"):
+    if not api_key:
+        st.error("Vui lòng nhập Google API Key ở thanh bên trái!")
+    else:
+        try:
+            with st.spinner('Đang tham chiếu Thông tư 27 và biên soạn đề...'):
+                model = genai.GenerativeModel('gemini-1.5-flash')
+                
+                # Prompt Engineering chi tiết
+                prompt = f"""
+                Đóng vai là một Giáo viên Tiểu học có kinh nghiệm và chuyên gia soạn đề thi.
+                Hãy soạn một đề kiểm tra môn {mon_hoc} dành cho học sinh {khoi_lop}.
+                Loại đề: {loai_de}.
+                
+                YÊU CẦU BẮT BUỘC:
+                1. Tuân thủ **Thông tư 27/2020/TT-BGDĐT** về đánh giá học sinh tiểu học.
+                2. Cấu trúc đề thi phải bao gồm 3 phần rõ ràng:
+                   - **Phần I: Ma trận đề thi** (Mô tả tỉ lệ Mức 1, Mức 2, Mức 3).
+                   - **Phần II: Nội dung đề thi** (Bao gồm Trắc nghiệm khách quan và Tự luận).
+                   - **Phần III: Hướng dẫn chấm và Đáp án chi tiết** (Thang điểm 10).
+                3. Nội dung kiến thức phải phù hợp với Chương trình Giáo dục Phổ thông 2018 cho {khoi_lop} tại thời điểm {loai_de}.
+                4. Ngôn ngữ chuẩn mực sư phạm, phù hợp lứa tuổi học sinh tiểu học.
+                5. Yêu cầu thêm từ người dùng: {yeu_cau_khac}
+                
+                Định dạng đầu ra: Sử dụng Markdown rõ ràng để sau đó tôi có thể chuyển sang Word dễ dàng.
+                """
+
+                response = model.generate_content(prompt)
+                exam_content = response.text
+                
+                # Hiển thị kết quả trên web
+                st.success("Đã biên soạn xong! Kiểm tra bên dưới.")
+                with st.expander("👀 Xem trước nội dung đề thi", expanded=True):
+                    st.markdown(exam_content)
+                
+                # Tạo và tải file Word
+                doc = create_doc_exam(exam_content, mon_hoc, khoi_lop, loai_de)
+                buf = io.BytesIO()
+                doc.save(buf)
+                buf.seek(0)
+                
+                st.download_button(
+                    label=f"⬇️ TẢI FILE WORD ({mon_hoc} - {khoi_lop})",
+                    data=buf,
+                    file_name=f"De_Kiem_Tra_{mon_hoc}_{khoi_lop}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    type="primary"
+                )
+
+        except Exception as e:
+            st.error(f"Có lỗi xảy ra: {e}")
+
+# --- FOOTER ---
+st.markdown("---")
+st.markdown("<div style='text-align: center; color: #666;'>Hỗ trợ chuyên môn: Thông tư 27/2020/TT-BGDĐT & CT GDPT 2018</div>", unsafe_allow_html=True)

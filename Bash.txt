@@ -1,0 +1,6 @@
+pip
+install
+streamlit
+google-generativeai
+python-docx
+streamlit run exam_generator.py
